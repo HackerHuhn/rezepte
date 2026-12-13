@@ -391,3 +391,22 @@ svg.i.inline { display: inline; width: 17px; height: 17px; vertical-align: -3px;
 
 #toast { width: max-content; }
 .ingr.pick input:checked + .box { background: var(--accent); border-color: var(--accent); }
+
+/* ============ Portionen & PDF ============ */
+.pill[hidden] { display: none; }
+.pill.stepper { padding: 0 3px; gap: 2px; }
+.pill.stepper .plbl { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; white-space: nowrap; }
+.pill .step {
+  width: 30px; height: 30px; border-radius: 15px; border: 0; background: #fff; color: var(--accent-dark);
+  font: 600 20px/1 var(--sans, inherit); display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.pill .step:active { background: #f8cfdd; }
+.pill.reset { border: 0; cursor: pointer; font-size: 14px; background: transparent; color: var(--accent-dark); border: 1.5px solid var(--line); padding: 0 11px; }
+.pill.reset svg { width: 14px; height: 14px; }
+.actions .wide { grid-column: 1 / -1; }
+.sheet .sub { margin-bottom: 12px; overflow-wrap: anywhere; }
+.sheet .tip { font-size: 14.5px; margin: -2px 2px 4px; }
+.sheet .busy { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 56px; color: var(--muted); }
+.sheet .busy .spinner { border-color: rgba(201, 58, 110, .25); border-top-color: var(--accent); }
+@media print { .tabbar, .topbar, .actions, #toast { display: none !important; } }

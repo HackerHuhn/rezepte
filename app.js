@@ -40,6 +40,8 @@ const P = {
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
   library: '<path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>',
   grid: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>',
+  printer: '<path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/>',
+  reset: '<path d="M1 4v6h6"/><path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/>',
   sparkle: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>'
 };
 const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
@@ -158,6 +160,8 @@ let bookList = [];        // alle Rezeptbücher
 let currentBook = null;   // gerade geöffnetes Rezeptbuch
 let backTo = { hash: '#/', label: 'Rezepte' };   // wohin „Zurück“ in der Rezeptansicht führt
 const Fmt = window.RezeptFormat || null;
+const Scale = window.RezeptScale || null;
+const Pdf = window.RezeptPdf || null;
 const byTitle = (a, b) => a.title.localeCompare(b.title, 'de');
 const fmtState = { ingredients: { base: '', bulk: false, lastLen: 0 }, steps: { base: '', bulk: false, lastLen: 0 } };
 let urls = [];
@@ -175,12 +179,24 @@ const servingsText = (s) => { s = str(s).trim(); if (/^\d+$/.test(s)) return s =
 const timeText = (s) => { s = str(s).trim(); return /^\d+$/.test(s) ? s + ' Min.' : s; };
 const initial = (t) => (str(t).trim()[0] || '?').toLocaleUpperCase('de');
 
+/* Portionen-Umrechnung (nur in der Ansicht, das gespeicherte Rezept bleibt unverändert) */
+let portions = null;      // { id, sv, base, n }
+let detailIng = [];
+const portionOn = (r) => !!(portions && r && portions.id === r.id);
+const portionFactor = (r) => (portionOn(r) && portions.base ? portions.n / portions.base : 1);
+const scaled = (text, f) => (Scale ? Scale.scaleLine(text, f) : text);
+function metaFor(r) {
+  const sv = portionOn(r) && portions.n !== portions.base ? Scale.servingsLabel(portions.sv, portions.n) : servingsText(r.servings);
+  return [r.category, sv, timeText(r.time)].filter(Boolean).join(' · ');
+}
+
 function recipeText(r) {
-  const meta = [r.category, servingsText(r.servings), timeText(r.time)].filter(Boolean).join(' · ');
+  const meta = metaFor(r);
   const out = [r.title];
   if (meta) out.push(meta);
+  const f = portionFactor(r);
   const ing = parseIngredients(r.ingredients);
-  if (ing.length) out.push('', 'Zutaten', ...ing.map((x) => (x.head ? '\n' + x.text : '• ' + x.text)));
+  if (ing.length) out.push('', 'Zutaten', ...ing.map((x) => (x.head ? '\n' + x.text : '• ' + scaled(x.text, f))));
   const st = parseSteps(r.steps);
   if (st.length) out.push('', 'Zubereitung', ...st.map((x, i) => `${i + 1}. ${x}`));
   if (str(r.notes).trim()) out.push('', 'Tipps & Notizen', r.notes.trim());
@@ -417,13 +433,16 @@ async function showDetail(id) {
   bookList = bl;
   currentView = 'detail';
   current = r;
+  const sv = Scale ? Scale.parseServings(r.servings) : null;
+  portions = sv ? { id: r.id, sv, base: sv.n, n: sv.n } : null;
   freeUrls();
   const photos = (r.photos || []).map(blobUrl);
   const ing = parseIngredients(r.ingredients);
   const steps = parseSteps(r.steps);
+  detailIng = ing;
   const pills = [
     r.category ? `<span class="pill">${esc(r.category)}</span>` : '',
-    servingsText(r.servings) ? `<span class="pill">${icon('users')}${esc(servingsText(r.servings))}</span>` : '',
+    portions ? portionPill() : (servingsText(r.servings) ? `<span class="pill">${icon('users')}${esc(servingsText(r.servings))}</span>` : ''),
     timeText(r.time) ? `<span class="pill">${icon('clock')}${esc(timeText(r.time))}</span>` : '',
     ...(Array.isArray(r.books) ? r.books : []).map((bid) => bookList.find((b) => b.id === bid)).filter(Boolean)
       .map((b) => `<a class="pill link" href="#/buch/${enc(b.id)}">${icon('library')}${esc(b.name)}</a>`)
@@ -439,15 +458,16 @@ async function showDetail(id) {
       ${photos.length > 1 ? `<div class="dots" id="dots">${photos.map((_, i) => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('')}</div>` : ''}</div>` : ''}
     <h1>${esc(r.title)}</h1>
     ${pills ? `<div class="pills">${pills}</div>` : ''}
-    ${ing.length ? `<section class="sec"><h2>Zutaten</h2><ul class="ingr">${ing.map((x) => x.head
+    ${ing.length ? `<section class="sec"><h2>Zutaten</h2><ul class="ingr">${ing.map((x, i) => x.head
       ? `<li class="head"><span class="t">${esc(x.text.replace(/:$/, ''))}</span></li>`
-      : `<li><label><input type="checkbox"><span class="box">${icon('check')}</span><span class="t">${esc(x.text)}</span></label></li>`).join('')}</ul></section>` : ''}
+      : `<li><label><input type="checkbox"><span class="box">${icon('check')}</span><span class="t" data-i="${i}">${esc(x.text)}</span></label></li>`).join('')}</ul></section>` : ''}
     ${steps.length ? `<section class="sec"><h2>Zubereitung</h2><ol class="steps">${steps.map((x) => `<li><span>${esc(x)}</span></li>`).join('')}</ol></section>` : ''}
     ${str(r.notes).trim() ? `<section class="sec"><h2>Tipps &amp; Notizen</h2><div class="note">${esc(r.notes.trim())}</div></section>` : ''}
     ${empty ? `<p class="small" style="margin-top:28px">Noch keine Zutaten oder Zubereitung eingetragen.<br>Tippe oben auf den Stift, um sie zu ergänzen.</p>` : ''}
     <div class="actions">
       <button class="btn secondary" data-act="share">${icon('share')} Teilen</button>
-      <button class="btn danger" data-act="del">${icon('trash')} Löschen</button>
+      ${Pdf ? `<button class="btn secondary" data-act="pdf">${icon('printer')} Drucken / PDF</button>` : ''}
+      <button class="btn danger wide" data-act="del">${icon('trash')} Löschen</button>
     </div>
   </div>${tabbar('list')}`;
 
@@ -466,6 +486,128 @@ async function toggleFav() {
   await putOne(current);
   $('#favSlot').innerHTML = favBtn(current);
   toast(current.favorite ? 'Zu Favoriten hinzugefügt' : 'Aus Favoriten entfernt');
+}
+
+/* ---------- Portionen ---------- */
+const portionStep = (base) => (base >= 40 ? 5 : base >= 12 ? 2 : 1);
+function portionPill() {
+  const p = portions;
+  return `<span class="pill stepper"><button type="button" class="step" data-act="portions" data-d="-1" aria-label="Eine Portion weniger">−</button><span class="plbl" id="portionLbl" aria-live="polite">${icon('users')}<span>${esc(Scale.servingsLabel(p.sv, p.n))}</span></span><button type="button" class="step" data-act="portions" data-d="1" aria-label="Eine Portion mehr">+</button></span><button type="button" class="pill reset" id="portionReset" data-act="portionsreset" hidden>${icon('reset')} Original</button>`;
+}
+function applyPortions() {
+  const p = portions;
+  if (!p || !current || current.id !== p.id) return;
+  const f = p.n / p.base;
+  $$('.ingr .t[data-i]').forEach((el) => {
+    const it = detailIng[+el.dataset.i];
+    if (it) el.textContent = scaled(it.text, f);
+  });
+  const lbl = $('#portionLbl span');
+  if (lbl) lbl.textContent = Scale.servingsLabel(p.sv, p.n);
+  const rs = $('#portionReset');
+  if (rs) rs.hidden = p.n === p.base;
+}
+function changePortions(d) {
+  const p = portions;
+  if (!p) return;
+  const step = portionStep(p.base);
+  p.n = Math.min(500, Math.max(Math.min(step, p.base), p.n + d * step));
+  applyPortions();
+}
+function resetPortions() {
+  if (!portions) return;
+  portions.n = portions.base;
+  applyPortions();
+}
+
+/* ---------- Drucken / PDF ---------- */
+async function jpegBytes(blob) {
+  let buf = new Uint8Array(await new Response(blob).arrayBuffer());
+  const info = Pdf.jpegInfo(buf);
+  if (!info || (info.comps !== 3 && info.comps !== 1)) buf = new Uint8Array(await new Response(await resizeBlob(blob, 1600, 0.88)).arrayBuffer());
+  return buf;
+}
+async function makePdf(r, withPhoto) {
+  const f = portionFactor(r);
+  const ingredients = parseIngredients(r.ingredients).map((x) => ({ head: x.head, text: x.head ? x.text : scaled(x.text, f) }));
+  const books = (Array.isArray(r.books) ? r.books : []).map((id) => bookList.find((b) => b.id === id)).filter(Boolean).map((b) => b.name).join(', ');
+  const photo = withPhoto && r.photos && r.photos[0] ? { bytes: await jpegBytes(r.photos[0]) } : null;
+  const bytes = Pdf.build({ title: r.title, meta: metaFor(r), books, photo, ingredients, steps: parseSteps(r.steps), notes: str(r.notes), footer: 'Meine Rezepte' });
+  const name = (r.title.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Rezept').slice(0, 60);
+  return new File([bytes], name + '.pdf', { type: 'application/pdf' });
+}
+
+function pdfSheet() {
+  const r = current;
+  if (!r || !Pdf) { toast('PDF ist hier nicht möglich.'); return; }
+  $('#toast').classList.remove('show');
+  const hasPhoto = !!(r.photos && r.photos[0]);
+  const bg = document.createElement('div');
+  bg.className = 'sheet-bg';
+  const sub = [r.title, portionOn(r) && portions.n !== portions.base ? Scale.servingsLabel(portions.sv, portions.n) : ''].filter(Boolean).join(' · ');
+  bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Drucken oder als PDF teilen">
+    <div class="sheet-head"><h3>Drucken / PDF</h3><button type="button" class="iconbtn" data-v="close" aria-label="Schließen">${icon('x')}</button></div>
+    <p class="sub">${esc(sub)}</p>
+    ${hasPhoto ? `<ul class="ingr pick" style="margin:0 0 14px"><li><label><input type="checkbox" id="pdfPhoto" checked><span class="box">${icon('check')}</span><span class="t">Foto mit ausdrucken</span></label></li></ul>` : ''}
+    <div class="stack" id="pdfBody"></div></div>`;
+  document.body.appendChild(bg);
+  const body = $('#pdfBody', bg);
+  let file = null, token = 0, viewUrl = null;
+  const close = () => { token++; bg.remove(); if (viewUrl) setTimeout((u) => URL.revokeObjectURL(u), 120000, viewUrl); };
+  const canShare = () => { try { return !!(navigator.share && navigator.canShare && navigator.canShare({ files: [file] })); } catch (e) { return false; } };
+
+  const generate = async () => {
+    const my = ++token;
+    file = null;
+    body.innerHTML = '<div class="busy"><span class="spinner"></span> PDF wird erstellt …</div>';
+    try {
+      const f = await makePdf(r, hasPhoto && $('#pdfPhoto', bg).checked);
+      if (my !== token) return;
+      file = f;
+      body.innerHTML = (canShare()
+        ? `<button type="button" class="btn block" data-v="share">${icon('share')} Teilen / Drucken …</button>
+           <p class="tip">Im Teilen-Fenster findest du „Drucken“, „In Dateien sichern“, Mail und Nachrichten.</p>
+           <button type="button" class="btn secondary block" data-v="view">PDF ansehen</button>`
+        : `<button type="button" class="btn block" data-v="download">${icon('download')} PDF speichern</button>
+           <button type="button" class="btn secondary block" data-v="view">PDF ansehen</button>`)
+        + '<button type="button" class="btn ghost block" data-v="close">Fertig</button>';
+    } catch (e) {
+      console.error(e);
+      if (my !== token) return;
+      body.innerHTML = `<p class="tip">Das PDF konnte nicht erstellt werden.</p>
+        <button type="button" class="btn block" data-v="retry">Nochmal versuchen</button>
+        <button type="button" class="btn ghost block" data-v="close">Schließen</button>`;
+    }
+  };
+
+  bg.addEventListener('click', (e) => {
+    if (e.target === bg) { close(); return; }
+    const b = e.target.closest('button[data-v]');
+    if (!b) return;
+    const v = b.dataset.v;
+    if (v === 'close') close();
+    else if (v === 'retry') generate();
+    else if (v === 'share' && file) {
+      // direkt beim Antippen teilen (iOS verlangt das)
+      navigator.share({ files: [file], title: r.title })
+        .catch((err) => { if (err && err.name !== 'AbortError') toast('Teilen hat nicht geklappt. Versuche „PDF ansehen“.'); });
+    } else if (v === 'view' && file) {
+      if (viewUrl) URL.revokeObjectURL(viewUrl);
+      viewUrl = URL.createObjectURL(file);
+      if (!window.open(viewUrl, '_blank')) toast('Das PDF konnte nicht geöffnet werden.');
+    } else if (v === 'download' && file) {
+      const u = URL.createObjectURL(file);
+      const a = document.createElement('a');
+      a.href = u; a.download = file.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+    }
+  });
+  const ph = $('#pdfPhoto', bg);
+  if (ph) ph.addEventListener('change', generate);
+  generate();
 }
 
 function shareRecipe() {
@@ -846,7 +988,7 @@ async function showSettings() {
       <li>Tippe unten auf das Teilen-Symbol ${icon('share', 'inline')}.</li>
       <li>Wähle <b>„Zum Home-Bildschirm“</b> und tippe auf <b>Hinzufügen</b>.</li></ol>
     </div>
-    <p class="small">Meine Rezepte · Version 1.3</p>
+    <p class="small">Meine Rezepte · Version 1.4</p>
   </div>${tabbar('more')}`;
 }
 
@@ -950,6 +1092,9 @@ const ACTIONS = {
   fav: () => toggleFav(),
   zoom: (el) => openLightbox(el.currentSrc || el.src),
   share: () => shareRecipe(),
+  pdf: () => pdfSheet(),
+  portions: (el) => changePortions(+el.dataset.d),
+  portionsreset: () => resetPortions(),
   del: () => deleteRecipe(),
   cancel: () => cancelForm(),
   save: () => saveDraft(),
