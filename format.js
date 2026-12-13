@@ -28,6 +28,8 @@ const UNITS = {
   'teelöffel': 'TL', 'teelöffeln': 'TL', teeloeffel: 'TL', tl: 'TL',
   messerspitze: 'Msp.', messerspitzen: 'Msp.', msp: 'Msp.'
 };
+/* Diese Einheiten werden direkt an die Zahl geschrieben: 500g, 250ml */
+const NOSPACE = new Set(['g', 'kg', 'ml', 'l', 'cl', 'dl']);
 const STEP_UNITS = new Set([
   'minute', 'minuten', 'min', 'sekunde', 'sekunden', 'stunde', 'stunden', 'std', 'tag', 'tage', 'tagen',
   'grad', '°c', 'prozent', 'gramm', 'g', 'kilo', 'kilogramm', 'kg', 'milliliter', 'ml', 'liter', 'l',
@@ -168,7 +170,12 @@ function formatIngredientLine(line) {
       if (u) {
         const m = u.match(/^(.*?)([.,;]*)$/);
         const key = m[1].toLowerCase();
-        if (has(UNITS, key)) tokens[p + 1] = UNITS[key] + (UNITS[key].slice(-1) === '.' ? '' : m[2]);
+        const unit = has(UNITS, key) ? UNITS[key] : (NOSPACE.has(key) ? key : null);
+        if (unit) {
+          const tail = unit.slice(-1) === '.' ? '' : m[2];
+          if (NOSPACE.has(unit) && /^\d+([.,]\d+)?$/.test(tokens[p])) tokens.splice(p, 2, tokens[p] + unit + tail);
+          else tokens[p + 1] = unit + tail;
+        }
       }
     }
   }
@@ -180,26 +187,43 @@ const UNIT_LIKE = new Set(Object.keys(UNITS).concat([
   'tasse', 'tassen', 'dose', 'dosen', 'bund', 'stück', 'stücke', 'scheibe', 'scheiben', 'zehe', 'zehen',
   'handvoll', 'schuss', 'würfel', 'glas', 'gläser', 'tüte', 'tüten', 'blatt', 'blätter', 'pck', 'pkg', 'stängel', 'zweig', 'zweige'
 ]));
-const NO_SPLIT_PREV = new Set(['ca', 'ca.', 'circa', 'etwa', 'ungefähr', 'rund', 'bis', 'oder', 'und', 'plus', 'zu', 'mit', 'von', 'in', 'auf', 'pro', 'je']);
+const NO_SPLIT_PREV = new Set(['ca', 'ca.', 'circa', 'etwa', 'ungefähr', 'rund', 'bis', 'oder', 'und', 'plus', 'zu', 'mit', 'von', 'in', 'auf', 'pro', 'je',
+  'bei', 'nach', 'für', 'vor', 'um', 'an', 'aus', 'über', 'unter', 'nur', 'als', 'type', 'typ', 'größe', 'nr', 'nr.', 'klasse', 'stufe']);
+const NOT_AN_ITEM = new Set(['grad', 'prozent', 'minute', 'minuten', 'sekunde', 'sekunden', 'stunde', 'stunden', 'tag', 'tage', 'tagen', 'uhr', 'mal', 'cm', 'zentimeter', 'mm', 'millimeter']);
+
+/* Beginnt an Position i (Menge r) eine neue Zutat? Ja, wenn eine Einheit folgt (200 Gramm, eine Prise),
+   ein großgeschriebenes Hauptwort (ein Ei, 3 Eier) oder „ein bisschen/wenig/paar“. */
+function startsItem(toks, i, r) {
+  const raw = toks[r.next] || '';
+  if (!raw) return false;
+  const u = raw.toLowerCase().replace(/[.,;]+$/, '');
+  if (NOT_AN_ITEM.has(u)) return false;
+  if (UNIT_LIKE.has(u)) return true;
+  const first = toks[i].toLowerCase();
+  if (r.next === i + 1 && (first === 'ein' || first === 'eine') && /^(bisschen|wenig|paar)$/.test(u)) return true;
+  return /^[A-ZÄÖÜ]/.test(raw);
+}
 
 /* Diktat ohne Satzzeichen: „zwei Eier zweihundert Gramm Mehl eine Prise Salz“.
    Nur wenn die Zeile mit einer Menge beginnt, wird vor jeder weiteren Menge mit Einheit getrennt. */
+const ATTACHED = /^\d+([.,]\d+)?(g|kg|ml|l|cl|dl)$/i;
+const qtyAt = (toks, i) => parseNumberAt(toks, i) || (ATTACHED.test(toks[i]) ? { text: toks[i], next: i + 1, attached: true } : null);
+
 function splitByQuantities(item) {
   const toks = item.split(/\s+/);
   if (toks.length < 3) return [item];
   let p = 0;
   while (p < toks.length - 1 && MODS.test(toks[p])) p++;
-  const r0 = parseNumberAt(toks, p);
+  const r0 = qtyAt(toks, p);
   if (!r0) return [item];
   const out = [];
   let cur = toks.slice(0, r0.next);
   let i = r0.next;
   while (i < toks.length) {
-    const r = parseNumberAt(toks, i);
+    const r = qtyAt(toks, i);
     if (r) {
       const prev = toks[i - 1].toLowerCase();
-      const u = (toks[r.next] || '').toLowerCase().replace(/[.,;]+$/, '');
-      if (!NO_SPLIT_PREV.has(prev) && UNIT_LIKE.has(u)) {
+      if (!NO_SPLIT_PREV.has(prev) && (r.attached || startsItem(toks, i, r))) {
         out.push(cur.join(' '));
         cur = toks.slice(i, r.next);
       } else {

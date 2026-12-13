@@ -78,8 +78,29 @@ function run(store, mode, fn) {
   }));
 }
 const getAll = () => run('recipes', 'readonly', (s) => s.getAll());
+/* Safari-Eigenheit: Fotos, die aus der Datenbank gelesen wurden, dürfen nicht unverändert
+   wieder hineingeschrieben werden – dabei gehen sie in Safari (iPhone) verloren
+   (bekannter WebKit-Fehler, z. B. beim Favorisieren). Deshalb werden sie vor jedem Speichern
+   und vor jeder Anzeige in einen frischen Blob im Arbeitsspeicher kopiert. */
+async function detach(b) {
+  if (!b || typeof b.size !== 'number' || !b.size) return b;
+  try {
+    const buf = await new Response(b).arrayBuffer();
+    if (buf.byteLength !== b.size) return b;
+    return new Blob([buf], { type: b.type || 'image/jpeg' });
+  } catch (e) { return b; }
+}
+async function detachRecord(r) {
+  if (Array.isArray(r.photos) && r.photos.length) r.photos = await Promise.all(r.photos.map(detach));
+  if (r.thumb) r.thumb = await detach(r.thumb);
+  return r;
+}
 const getOne = (id) => run('recipes', 'readonly', (s) => s.get(id));
-const putOne = (r) => { prepared = null; return run('recipes', 'readwrite', (s) => s.put(r)); };
+const putOne = async (r) => {
+  prepared = null;
+  await detachRecord(r);
+  return run('recipes', 'readwrite', (s) => s.put(r));
+};
 const delOne = (id) => { prepared = null; return run('recipes', 'readwrite', (s) => s.delete(id)); };
 const getBooks = () => run('books', 'readonly', (s) => s.getAll());
 const putBook = (b) => { prepared = null; return run('books', 'readwrite', (s) => s.put(b)); };
@@ -391,6 +412,8 @@ async function showDetail(id) {
   const [r, bl] = await Promise.all([getOne(id), getBooks()]);
   if (tok !== navId) return;
   if (!r) { toast('Dieses Rezept gibt es nicht mehr.'); go('#/', true); return; }
+  await detachRecord(r);
+  if (tok !== navId) return;
   bookList = bl;
   currentView = 'detail';
   current = r;
@@ -823,7 +846,7 @@ async function showSettings() {
       <li>Tippe unten auf das Teilen-Symbol ${icon('share', 'inline')}.</li>
       <li>Wähle <b>„Zum Home-Bildschirm“</b> und tippe auf <b>Hinzufügen</b>.</li></ol>
     </div>
-    <p class="small">Meine Rezepte · Version 1.2</p>
+    <p class="small">Meine Rezepte · Version 1.3</p>
   </div>${tabbar('more')}`;
 }
 
@@ -1002,7 +1025,7 @@ app.addEventListener('input', (e) => {
       const st = fmtState[t.dataset.fmt];
       const delta = t.value.length - st.lastLen;
       st.lastLen = t.value.length;
-      if (delta >= 5 || /^insert(FromPaste|FromDrop|ReplacementText)$/.test(e.inputType || '')) st.bulk = true;
+      if (delta >= 3 || /^insert(FromPaste|FromDrop|ReplacementText)$/.test(e.inputType || '')) st.bulk = true;
     }
   }
 });
