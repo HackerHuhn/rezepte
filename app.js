@@ -561,7 +561,7 @@ async function showSettings() {
       <li>Tippe unten auf das Teilen-Symbol ${icon('share', 'inline')}.</li>
       <li>Wähle <b>„Zum Home-Bildschirm“</b> und tippe auf <b>Hinzufügen</b>.</li></ol>
     </div>
-    <p class="small">Meine Rezepte · Version 1.0</p>
+    <p class="small">Meine Rezepte · Version 1.1</p>
   </div>${tabbar('more')}`;
 }
 
@@ -737,6 +737,15 @@ app.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.dataset && e.target.dataset.f === 'title') { e.preventDefault(); $('#f-category').focus(); }
 });
 
+function showUpdateBar() {
+  if ($('.updatebar')) return;
+  const bar = document.createElement('div');
+  bar.className = 'updatebar';
+  bar.innerHTML = '<span>Neue Version verfügbar</span><button type="button">Aktualisieren</button>';
+  bar.querySelector('button').addEventListener('click', () => location.reload());
+  document.body.appendChild(bar);
+}
+
 /* ================= Start ================= */
 (async function init() {
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
@@ -745,7 +754,14 @@ app.addEventListener('keydown', (e) => {
   window.addEventListener('hashchange', route);
   route();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then((reg) => {
+      // Kommt die App aus dem Hintergrund zurück, nach einer neuen Version schauen.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') reg.update().catch(() => {});
+      });
+    }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) showUpdateBar(); });
   }
 })();
 })();

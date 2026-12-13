@@ -1,18 +1,24 @@
 // Offline-Zwischenspeicher: Die App startet auch ohne Internet.
-const CACHE = 'rezepte-v1';
+const CACHE = 'rezepte-v2';
 const FILES = [
   './',
   'index.html',
   'style.css',
   'app.js',
   'manifest.webmanifest',
-  'icons/icon-192.png',
-  'icons/icon-512.png',
-  'icons/apple-touch-icon.png'
+  'icon-192.png',
+  'icon-512.png',
+  'apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // Jede Datei einzeln und am Browser-Zwischenspeicher vorbei laden;
+  // fehlt eine, funktioniert der Rest trotzdem.
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => Promise.allSettled(FILES.map((f) => c.add(new Request(f, { cache: 'reload' })))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
