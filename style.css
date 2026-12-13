@@ -322,7 +322,7 @@ svg.i.inline { display: inline; width: 17px; height: 17px; vertical-align: -3px;
 .lightbox .iconbtn { position: absolute; top: calc(var(--sat) + 8px); right: 8px; color: #fff; background: rgba(255, 255, 255, .16); }
 
 #toast {
-  position: fixed; left: 50%; bottom: calc(var(--tab-h) + var(--sab) + 18px); z-index: 150;
+  position: fixed; left: 50%; bottom: calc(var(--tab-h) + var(--sab) + 18px); z-index: 90;
   transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
   max-width: calc(100% - 32px); padding: 12px 18px; border-radius: 14px;
   background: rgba(46, 31, 38, .94); color: #fff; font-size: 15.5px; text-align: center;
@@ -351,3 +351,43 @@ svg.i.inline { display: inline; width: 17px; height: 17px; vertical-align: -3px;
   animation: up .25s ease-out;
 }
 .updatebar button { flex: none; height: 40px; padding: 0 16px; border: 0; border-radius: 12px; background: #fff; color: var(--accent-dark); font-weight: 700; }
+
+/* ============ Rezeptbücher ============ */
+.card.book .thumb .ph svg { width: 46px; height: 46px; stroke-width: 1.4; }
+.collage { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 2px; background: #fff; }
+.collage img { width: 100%; height: 100%; object-fit: cover; }
+.collage.c2 { grid-template-rows: 1fr; }
+.collage.c3 img:first-child { grid-row: span 2; }
+.newtile {
+  -webkit-appearance: none; appearance: none; font: inherit;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  min-height: 170px; border: 2px dashed #e9a9c0; background: #fff0f5; color: var(--accent-dark); font-weight: 600; box-shadow: none;
+}
+.newtile svg { width: 30px; height: 30px; }
+.pill.link:active { background: #f8cfdd; }
+.chip.add { border-style: dashed; color: var(--accent-dark); }
+.btn.small { min-height: 42px; font-size: 15.5px; padding: 0 16px; }
+.topbar .lbl { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Eingabe- und Auswahl-Dialoge */
+.sheet-bg.top { align-items: flex-start; padding-top: calc(var(--sat) + 12vh); }
+.sheet-bg.top .sheet { margin: 0 8px; }
+.sheet-input {
+  width: 100%; padding: 13px 14px; margin-bottom: 14px;
+  border: 1.5px solid var(--line); border-radius: 14px; background: #fff;
+  font-size: 17px; outline: none; -webkit-appearance: none; appearance: none;
+}
+.sheet-input:focus { border-color: var(--accent); }
+.sheet.tall { display: flex; flex-direction: column; max-height: 82vh; max-height: 82dvh; }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.sheet-head h3 { margin: 0; }
+.pick-scroll { overflow-y: auto; -webkit-overflow-scrolling: touch; margin: 0 0 12px; flex: 1; min-height: 120px; }
+.ingr.pick input:checked ~ .t { text-decoration: none; color: var(--ink); }
+.ingr .t small { display: block; color: var(--muted); font-size: 13.5px; }
+
+/* Hinweis mit Knopf (z. B. „Rückgängig“) */
+#toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 8px 8px 8px 18px; }
+#toast button { flex: none; height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: rgba(255, 255, 255, .2); color: #fff; font-weight: 700; }
+
+#toast { width: max-content; }
+.ingr.pick input:checked + .box { background: var(--accent); border-color: var(--accent); }

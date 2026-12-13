@@ -1,10 +1,11 @@
 // Offline-Zwischenspeicher: Die App startet auch ohne Internet.
-const CACHE = 'rezepte-v2';
+const CACHE = 'rezepte-v3';
 const FILES = [
   './',
   'index.html',
   'style.css',
   'app.js',
+  'format.js',
   'manifest.webmanifest',
   'icon-192.png',
   'icon-512.png',

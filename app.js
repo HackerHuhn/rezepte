@@ -37,7 +37,10 @@ const P = {
   clock: '<circle cx="12" cy="12" r="9.5"/><path d="M12 7v5l3.5 2"/>',
   users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
-  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>'
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
+  library: '<path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>',
+  grid: '<rect x="3" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8"/>',
+  sparkle: '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z"/>'
 };
 const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
 
@@ -47,28 +50,40 @@ function db() {
   if (!dbp) {
     dbp = new Promise((resolve, reject) => {
       if (!window.indexedDB) return reject(new Error('IndexedDB nicht verfügbar'));
-      const rq = indexedDB.open('meine-rezepte', 1);
-      rq.onupgradeneeded = () => { rq.result.createObjectStore('recipes', { keyPath: 'id' }); };
-      rq.onsuccess = () => resolve(rq.result);
+      // Version 2 fügt „books“ hinzu. Vorhandene Rezepte bleiben unberührt.
+      const rq = indexedDB.open('meine-rezepte', 2);
+      rq.onupgradeneeded = () => {
+        const d = rq.result;
+        if (!d.objectStoreNames.contains('recipes')) d.createObjectStore('recipes', { keyPath: 'id' });
+        if (!d.objectStoreNames.contains('books')) d.createObjectStore('books', { keyPath: 'id' });
+      };
+      rq.onsuccess = () => {
+        const d = rq.result;
+        d.onversionchange = () => { d.close(); dbp = null; };
+        resolve(d);
+      };
       rq.onerror = () => reject(rq.error);
       rq.onblocked = () => reject(new Error('Datenbank blockiert'));
     });
   }
   return dbp;
 }
-function run(mode, fn) {
+function run(store, mode, fn) {
   return db().then((d) => new Promise((resolve, reject) => {
-    const t = d.transaction('recipes', mode);
-    const rq = fn(t.objectStore('recipes'));
+    const t = d.transaction(store, mode);
+    const rq = fn(t.objectStore(store));
     t.oncomplete = () => resolve(rq ? rq.result : undefined);
     t.onerror = () => reject(t.error);
     t.onabort = () => reject(t.error || new Error('Abgebrochen'));
   }));
 }
-const getAll = () => run('readonly', (s) => s.getAll());
-const getOne = (id) => run('readonly', (s) => s.get(id));
-const putOne = (r) => { prepared = null; return run('readwrite', (s) => s.put(r)); };
-const delOne = (id) => { prepared = null; return run('readwrite', (s) => s.delete(id)); };
+const getAll = () => run('recipes', 'readonly', (s) => s.getAll());
+const getOne = (id) => run('recipes', 'readonly', (s) => s.get(id));
+const putOne = (r) => { prepared = null; return run('recipes', 'readwrite', (s) => s.put(r)); };
+const delOne = (id) => { prepared = null; return run('recipes', 'readwrite', (s) => s.delete(id)); };
+const getBooks = () => run('books', 'readonly', (s) => s.getAll());
+const putBook = (b) => { prepared = null; return run('books', 'readwrite', (s) => s.put(b)); };
+const delBook = (id) => { prepared = null; return run('books', 'readwrite', (s) => s.delete(id)); };
 
 /* ================= Bilder ================= */
 function loadImage(blob) {
@@ -118,6 +133,12 @@ let currentView = '';
 let listScroll = 0;
 let navId = 0;
 let prepared = null;      // fertig vorbereitete Sicherungsdatei
+let bookList = [];        // alle Rezeptbücher
+let currentBook = null;   // gerade geöffnetes Rezeptbuch
+let backTo = { hash: '#/', label: 'Rezepte' };   // wohin „Zurück“ in der Rezeptansicht führt
+const Fmt = window.RezeptFormat || null;
+const byTitle = (a, b) => a.title.localeCompare(b.title, 'de');
+const fmtState = { ingredients: { base: '', bulk: false, lastLen: 0 }, steps: { base: '', bulk: false, lastLen: 0 } };
 let urls = [];
 const blobUrl = (b) => { const u = URL.createObjectURL(b); urls.push(u); return u; };
 const freeUrls = () => { urls.forEach((u) => URL.revokeObjectURL(u)); urls = []; };
@@ -147,16 +168,28 @@ function recipeText(r) {
 
 /* ================= Kleine Oberflächen-Bausteine ================= */
 let toastTimer;
-function toast(msg) {
+function toast(msg, action) {
   const t = $('#toast');
-  t.textContent = msg;
+  t.textContent = '';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  t.appendChild(span);
+  t.classList.toggle('has-action', !!action);
+  if (action) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = action.label;
+    b.addEventListener('click', () => { t.classList.remove('show'); action.fn(); });
+    t.appendChild(b);
+  }
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => t.classList.remove('show'), action ? 7000 : 2600);
 }
 
 function confirmSheet({ title, text, ok = 'OK', cancel = 'Abbrechen', danger = false }) {
   return new Promise((resolve) => {
+    $('#toast').classList.remove('show');
     const bg = document.createElement('div');
     bg.className = 'sheet-bg';
     bg.innerHTML = `<div class="sheet" role="dialog" aria-modal="true"><h3>${esc(title)}</h3><p>${esc(text)}</p>
@@ -166,6 +199,64 @@ function confirmSheet({ title, text, ok = 'OK', cancel = 'Abbrechen', danger = f
       const b = e.target.closest('button');
       if (b || e.target === bg) { bg.remove(); resolve(b ? b.dataset.v === '1' : false); }
     });
+    document.body.appendChild(bg);
+  });
+}
+
+function inputSheet({ title, text = '', value = '', placeholder = '', ok = 'Speichern' }) {
+  return new Promise((resolve) => {
+    $('#toast').classList.remove('show');
+    const bg = document.createElement('div');
+    bg.className = 'sheet-bg top';
+    bg.innerHTML = `<form class="sheet" role="dialog" aria-modal="true"><h3>${esc(title)}</h3>${text ? `<p>${esc(text)}</p>` : ''}
+      <input type="text" class="sheet-input" value="${esc(value)}" placeholder="${esc(placeholder)}" maxlength="60" autocomplete="off" enterkeyhint="done" aria-label="${esc(title)}">
+      <div class="stack"><button class="btn" type="submit">${esc(ok)}</button><button class="btn ghost" type="button" data-v="0">Abbrechen</button></div></form>`;
+    const input = $('input', bg);
+    const done = (v) => { bg.remove(); resolve(v); };
+    bg.addEventListener('click', (e) => { if (e.target === bg || e.target.closest('[data-v="0"]')) done(null); });
+    $('form', bg).addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = input.value.trim();
+      if (!v) { input.focus(); return; }
+      done(v);
+    });
+    document.body.appendChild(bg);
+    input.focus();
+    input.select();
+  });
+}
+
+function pickerSheet({ title, items, selected, ok = 'Fertig' }) {
+  return new Promise((resolve) => {
+    const sel = new Set(selected);
+    $('#toast').classList.remove('show');
+    const bg = document.createElement('div');
+    bg.className = 'sheet-bg';
+    bg.innerHTML = `<div class="sheet tall" role="dialog" aria-modal="true">
+      <div class="sheet-head"><h3>${esc(title)}</h3><button type="button" class="iconbtn" data-v="0" aria-label="Schließen">${icon('x')}</button></div>
+      <div class="search" style="margin:4px 0 8px">${icon('search')}<input type="search" placeholder="Suchen …" autocomplete="off" aria-label="Rezepte suchen"></div>
+      <div class="pick-scroll"><ul class="ingr pick"></ul></div>
+      <button type="button" class="btn block" data-v="1">${esc(ok)}</button></div>`;
+    const list = $('.pick', bg);
+    const inp = $('input', bg);
+    const draw = () => {
+      const q = norm(inp.value.trim());
+      const shown = items.filter((it) => !q || norm(it.title + ' ' + (it.sub || '')).includes(q));
+      list.innerHTML = shown.length
+        ? shown.map((it) => `<li><label><input type="checkbox" data-id="${esc(it.id)}" ${sel.has(it.id) ? 'checked' : ''}><span class="box">${icon('check')}</span><span class="t">${esc(it.title)}${it.sub ? `<small>${esc(it.sub)}</small>` : ''}</span></label></li>`).join('')
+        : '<li><span class="t" style="display:block;padding:14px;color:var(--muted)">Nichts gefunden</span></li>';
+    };
+    list.addEventListener('change', (e) => {
+      const id = e.target.dataset && e.target.dataset.id;
+      if (!id) return;
+      if (e.target.checked) sel.add(id); else sel.delete(id);
+    });
+    inp.addEventListener('input', draw);
+    bg.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-v]');
+      if (b || e.target === bg) { bg.remove(); resolve(b && b.dataset.v === '1' ? sel : null); }
+    });
+    draw();
     document.body.appendChild(bg);
   });
 }
@@ -180,7 +271,8 @@ function openLightbox(src) {
 const closeOverlays = () => $$('.sheet-bg, .lightbox').forEach((n) => n.remove());
 
 const tabbar = (on) => `<nav class="tabbar" aria-label="Hauptmenü"><div class="inner">
-  <a class="tab ${on === 'list' ? 'on' : ''}" href="#/">${icon('book')}<span>Rezepte</span></a>
+  <a class="tab ${on === 'list' ? 'on' : ''}" href="#/">${icon('grid')}<span>Rezepte</span></a>
+  <a class="tab ${on === 'books' ? 'on' : ''}" href="#/buecher">${icon('library')}<span>Bücher</span></a>
   <a class="tab add" href="#/neu"><span class="plus">${icon('plus')}</span><span>Neues Rezept</span></a>
   <a class="tab ${on === 'more' ? 'on' : ''}" href="#/mehr">${icon('more')}<span>Mehr</span></a>
 </div></nav>`;
@@ -206,6 +298,7 @@ function go(hash, replace) {
 }
 
 async function route() {
+  if (currentView === 'form') flushFormats();
   if (currentView === 'list') listScroll = window.scrollY;
   const [name, rawId] = location.hash.replace(/^#\/?/, '').split('/');
   const id = rawId ? decodeURIComponent(rawId) : null;
@@ -215,6 +308,8 @@ async function route() {
     if (name === 'neu') await showForm(null);
     else if (name === 'bearbeiten' && id) await showForm(id);
     else if (name === 'rezept' && id) await showDetail(id);
+    else if (name === 'buecher') await showBooks();
+    else if (name === 'buch' && id) await showBook(id);
     else if (name === 'mehr') await showSettings();
     else { await showList(); window.scrollTo(0, listScroll); return; }
     window.scrollTo(0, 0);
@@ -229,6 +324,7 @@ async function showList() {
   cache = await getAll();
   if (tok !== navId) return;
   currentView = 'list';
+  backTo = { hash: '#/', label: 'Rezepte' };
   const showHint = isIOS() && !isStandalone() && !ls.get('hintOff');
   app.innerHTML = `<div class="view">
     <div class="hero"><h1>Meine Rezepte</h1><p id="count"></p></div>
@@ -292,9 +388,10 @@ const favBtn = (r) => `<button class="iconbtn heart ${r.favorite ? 'on' : ''}" d
 
 async function showDetail(id) {
   const tok = navId;
-  const r = await getOne(id);
+  const [r, bl] = await Promise.all([getOne(id), getBooks()]);
   if (tok !== navId) return;
   if (!r) { toast('Dieses Rezept gibt es nicht mehr.'); go('#/', true); return; }
+  bookList = bl;
   currentView = 'detail';
   current = r;
   freeUrls();
@@ -304,13 +401,15 @@ async function showDetail(id) {
   const pills = [
     r.category ? `<span class="pill">${esc(r.category)}</span>` : '',
     servingsText(r.servings) ? `<span class="pill">${icon('users')}${esc(servingsText(r.servings))}</span>` : '',
-    timeText(r.time) ? `<span class="pill">${icon('clock')}${esc(timeText(r.time))}</span>` : ''
+    timeText(r.time) ? `<span class="pill">${icon('clock')}${esc(timeText(r.time))}</span>` : '',
+    ...(Array.isArray(r.books) ? r.books : []).map((bid) => bookList.find((b) => b.id === bid)).filter(Boolean)
+      .map((b) => `<a class="pill link" href="#/buch/${enc(b.id)}">${icon('library')}${esc(b.name)}</a>`)
   ].join('');
   const empty = !ing.length && !steps.length && !str(r.notes).trim();
 
   app.innerHTML = `<div class="view detail">
     <div class="topbar">
-      <div class="side"><a class="iconbtn" href="#/" aria-label="Zurück zu allen Rezepten">${icon('back')}<span class="lbl">Rezepte</span></a></div>
+      <div class="side"><a class="iconbtn" href="${esc(backTo.hash)}" aria-label="Zurück">${icon('back')}<span class="lbl">${esc(backTo.label)}</span></a></div>
       <div class="side right"><span id="favSlot">${favBtn(r)}</span><a class="iconbtn" href="#/bearbeiten/${enc(r.id)}" aria-label="Rezept bearbeiten">${icon('edit')}</a></div>
     </div>
     ${photos.length ? `<div class="gallery-wrap"><div class="gallery" id="gallery">${photos.map((u, i) => `<img src="${u}" alt="Foto ${i + 1} von ${esc(r.title)}" data-act="zoom">`).join('')}</div>
@@ -375,15 +474,127 @@ async function deleteRecipe() {
   await delOne(r.id);
   current = null;
   toast('Rezept gelöscht');
-  go('#/', true);
+  go(backTo.hash, true);
+}
+
+/* ================= Ansichten: Rezeptbücher ================= */
+function bookCard(b) {
+  const recs = cache.filter((r) => Array.isArray(r.books) && r.books.includes(b.id)).sort(byTitle);
+  const imgs = recs.map((r) => r.thumb || (r.photos && r.photos[0])).filter(Boolean).slice(0, 4);
+  let cover;
+  if (!imgs.length) cover = `<span class="ph">${icon('library')}</span>`;
+  else if (imgs.length === 1) cover = `<img src="${blobUrl(imgs[0])}" alt="" decoding="async">`;
+  else cover = `<div class="collage c${imgs.length}">${imgs.map((u) => `<img src="${blobUrl(u)}" alt="" decoding="async">`).join('')}</div>`;
+  return `<a class="card book" href="#/buch/${enc(b.id)}"><div class="thumb">${cover}</div>
+    <div class="card-body"><h3>${esc(b.name)}</h3><p>${recs.length} ${recs.length === 1 ? 'Rezept' : 'Rezepte'}</p></div></a>`;
+}
+
+async function showBooks() {
+  const tok = navId;
+  const [rs, bl] = await Promise.all([getAll(), getBooks()]);
+  if (tok !== navId) return;
+  cache = rs; bookList = bl;
+  currentView = 'books';
+  currentBook = null;
+  backTo = { hash: '#/', label: 'Rezepte' };
+  freeUrls();
+  const sorted = bookList.slice().sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  app.innerHTML = `<div class="view">
+    <div class="hero"><h1>Rezeptbücher</h1><p>${sorted.length ? `${sorted.length} ${sorted.length === 1 ? 'Buch' : 'Bücher'}` : 'Sammle Rezepte in eigenen Büchern'}</p></div>
+    ${sorted.length
+      ? `<div class="grid">${sorted.map(bookCard).join('')}<button type="button" class="card newtile" data-act="newbook">${icon('plus')}<span>Neues Rezeptbuch</span></button></div>`
+      : `<div class="empty"><div class="big">${icon('library')}</div>
+          <h2>Noch kein Rezeptbuch</h2>
+          <p>Mit Rezeptbüchern sortierst du deine Sammlung, zum Beispiel „Weihnachten“, „Backen“ oder „Schnelle Küche“. Ein Rezept kann auch in mehreren Büchern stehen.</p>
+          <button type="button" class="btn" data-act="newbook">${icon('plus')} Erstes Rezeptbuch anlegen</button></div>`}
+  </div>${tabbar('books')}`;
+}
+
+async function showBook(id) {
+  const tok = navId;
+  const [rs, bl] = await Promise.all([getAll(), getBooks()]);
+  if (tok !== navId) return;
+  cache = rs; bookList = bl;
+  const b = bookList.find((x) => x.id === id);
+  if (!b) { toast('Dieses Rezeptbuch gibt es nicht mehr.'); go('#/buecher', true); return; }
+  currentView = 'book';
+  currentBook = b;
+  backTo = { hash: '#/buch/' + enc(b.id), label: b.name };
+  freeUrls();
+  const list = cache.filter((r) => Array.isArray(r.books) && r.books.includes(b.id)).sort(byTitle);
+  app.innerHTML = `<div class="view">
+    <div class="topbar">
+      <div class="side"><a class="iconbtn" href="#/buecher" aria-label="Zurück zu den Rezeptbüchern">${icon('back')}<span class="lbl">Bücher</span></a></div>
+      <div class="side right"><button type="button" class="iconbtn" data-act="renamebook" aria-label="Rezeptbuch umbenennen">${icon('edit')}</button></div>
+    </div>
+    <div class="hero"><h1>${esc(b.name)}</h1><p>${list.length} ${list.length === 1 ? 'Rezept' : 'Rezepte'}</p></div>
+    ${cache.length ? `<button type="button" class="btn secondary block" data-act="pickrecipes" style="margin-bottom:18px">${icon('plus')} Rezepte auswählen</button>` : ''}
+    ${list.length ? `<div class="grid">${list.map(card).join('')}</div>`
+      : `<div class="empty" style="padding-top:28px"><h2>Dieses Buch ist noch leer</h2><p>${cache.length ? 'Tippe oben auf „Rezepte hinzufügen“.' : 'Lege zuerst ein Rezept an. Danach kannst du es hier einsortieren.'}</p></div>`}
+    <div class="actions" style="grid-template-columns:1fr"><button type="button" class="btn danger" data-act="delbook">${icon('trash')} Rezeptbuch löschen</button></div>
+  </div>${tabbar('books')}`;
+}
+
+async function createBook() {
+  const name = await inputSheet({ title: 'Neues Rezeptbuch', text: 'Wie soll das Buch heißen?', placeholder: 'z. B. Weihnachtsbäckerei', ok: 'Anlegen' });
+  if (!name) return null;
+  const ex = bookList.find((b) => b.name.toLocaleLowerCase('de') === name.toLocaleLowerCase('de'));
+  if (ex) { toast('Dieses Rezeptbuch gibt es schon.'); return ex; }
+  const b = { id: uid(), name, createdAt: Date.now() };
+  await putBook(b);
+  bookList.push(b);
+  return b;
+}
+
+async function renameBook() {
+  const b = currentBook;
+  if (!b) return;
+  const name = await inputSheet({ title: 'Rezeptbuch umbenennen', value: b.name, ok: 'Speichern' });
+  if (!name || name === b.name) return;
+  b.name = name;
+  await putBook(b);
+  go(location.hash, true);
+}
+
+async function pickRecipes() {
+  const b = currentBook;
+  if (!b) return;
+  const items = cache.slice().sort(byTitle).map((r) => ({ id: r.id, title: r.title, sub: r.category || '' }));
+  const sel = await pickerSheet({ title: `Rezepte in „${b.name}“`, items, selected: cache.filter((r) => Array.isArray(r.books) && r.books.includes(b.id)).map((r) => r.id) });
+  if (!sel) return;
+  let changed = 0;
+  for (const r of cache) {
+    const cur = Array.isArray(r.books) ? r.books : [];
+    const had = cur.includes(b.id), want = sel.has(r.id);
+    if (had === want) continue;
+    r.books = want ? cur.concat(b.id) : cur.filter((x) => x !== b.id);
+    await putOne(r);
+    changed++;
+  }
+  if (changed) toast('Rezeptbuch aktualisiert');
+  go(location.hash, true);
+}
+
+async function deleteBook() {
+  const b = currentBook;
+  if (!b) return;
+  const ok = await confirmSheet({ title: `Rezeptbuch „${b.name}“ löschen?`, text: 'Die Rezepte selbst bleiben erhalten. Sie sind nur nicht mehr in diesem Buch.', ok: 'Buch löschen', danger: true });
+  if (!ok) return;
+  await delBook(b.id);
+  for (const r of cache) {
+    if (Array.isArray(r.books) && r.books.includes(b.id)) { r.books = r.books.filter((x) => x !== b.id); await putOne(r); }
+  }
+  currentBook = null;
+  toast('Rezeptbuch gelöscht');
+  go('#/buecher', true);
 }
 
 /* ================= Ansicht: Formular (die „Vorlage“) ================= */
-const blank = () => ({ id: null, title: '', category: '', servings: '', time: '', ingredients: '', steps: '', notes: '', photos: [], favorite: false, createdAt: null, dirty: false, busy: 0 });
+const blank = () => ({ id: null, title: '', category: '', servings: '', time: '', ingredients: '', steps: '', notes: '', photos: [], books: [], favorite: false, createdAt: null, dirty: false, busy: 0 });
 function fromRecord(r) {
   return {
     ...blank(), id: r.id, title: r.title, category: str(r.category), servings: str(r.servings), time: str(r.time),
-    ingredients: str(r.ingredients), steps: str(r.steps), notes: str(r.notes), favorite: !!r.favorite, createdAt: r.createdAt,
+    ingredients: str(r.ingredients), steps: str(r.steps), notes: str(r.notes), favorite: !!r.favorite, createdAt: r.createdAt, books: Array.isArray(r.books) ? r.books.slice() : [],
     photos: (r.photos || []).map((b) => ({ blob: b, url: URL.createObjectURL(b) }))
   };
 }
@@ -395,8 +606,9 @@ const grow = (t) => { t.style.height = 'auto'; t.style.height = Math.max(t.scrol
 
 async function showForm(id) {
   const tok = navId;
-  cache = await getAll();
+  const [rs, bl] = await Promise.all([getAll(), getBooks()]);
   if (tok !== navId) return;
+  cache = rs; bookList = bl;
   if (!draft || draft.id !== id) {
     clearDraft();
     if (id) {
@@ -427,6 +639,9 @@ async function showForm(id) {
       <input type="text" id="f-category" data-f="category" value="${esc(d.category)}" placeholder="Wähle unten oder schreibe selbst" autocomplete="off">
       <div class="chips inline" id="catChips">${cats.map((c) => `<button type="button" class="chip ${c === d.category ? 'on' : ''}" data-act="cat" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div></div>
 
+    <div class="field"><label class="lab">Rezeptbücher <span class="sub">– optional</span></label>
+      <div class="chips inline" id="bookChips"></div></div>
+
     <div class="row field">
       <div><label class="lab" for="f-servings">Portionen</label>
         <input type="text" id="f-servings" data-f="servings" value="${esc(d.servings)}" placeholder="z. B. 4" inputmode="numeric" autocomplete="off"></div>
@@ -435,19 +650,63 @@ async function showForm(id) {
     </div>
 
     <div class="field"><label class="lab" for="f-ingredients">Zutaten <span class="sub">– eine Zutat pro Zeile</span></label>
-      <textarea id="f-ingredients" data-f="ingredients" placeholder="Für den Teig:&#10;250 g Mehl&#10;3 Eier&#10;1 Prise Salz" autocapitalize="sentences">${esc(d.ingredients)}</textarea>
-      <p class="sub" style="margin:6px 2px 0">Tipp: Eine Zeile mit „:“ am Ende wird zur Überschrift.</p></div>
+      <textarea id="f-ingredients" data-f="ingredients" placeholder="Für den Teig:&#10;250 g Mehl&#10;3 Eier&#10;1 Prise Salz" data-fmt="ingredients" autocapitalize="sentences">${esc(d.ingredients)}</textarea>
+      <p class="sub" style="margin:6px 2px 0">${Fmt ? 'Tipp: Du kannst mit dem Mikrofon der Tastatur diktieren. Wenn du das Feld verlässt, ordnet die App den Text automatisch. ' : ''}Eine Zeile mit „:“ am Ende wird zur Überschrift.</p>${fmtButton('ingredients')}</div>
 
     <div class="field"><label class="lab" for="f-steps">Zubereitung <span class="sub">– ein Schritt pro Zeile</span></label>
-      <textarea id="f-steps" data-f="steps" placeholder="Ofen auf 180 °C vorheizen.&#10;Mehl und Eier verrühren.&#10;45 Minuten backen." autocapitalize="sentences">${esc(d.steps)}</textarea></div>
+      <textarea id="f-steps" data-f="steps" placeholder="Ofen auf 180 °C vorheizen.&#10;Mehl und Eier verrühren.&#10;45 Minuten backen." data-fmt="steps" autocapitalize="sentences">${esc(d.steps)}</textarea>${fmtButton('steps')}</div>
 
     <div class="field"><label class="lab" for="f-notes">Tipps &amp; Notizen <span class="sub">– optional</span></label>
       <textarea id="f-notes" data-f="notes" style="min-height:90px" placeholder="z. B. Schmeckt am besten mit Vanillesoße." autocapitalize="sentences">${esc(d.notes)}</textarea></div>
   </div>
   <div class="savebar"><div class="inner"><button class="btn block" data-act="save">Rezept speichern</button></div></div>`;
   $$('textarea', app).forEach(grow);
+  ['ingredients', 'steps'].forEach((f) => { fmtState[f] = { base: d[f], bulk: false, lastLen: d[f].length }; });
   drawPhotos();
+  drawBookChips();
 }
+
+const fmtButton = (field) => (Fmt
+  ? `<button type="button" class="btn ghost small" data-act="fmt" data-f="${field}" style="margin-top:10px">${icon('sparkle')} Text automatisch ordnen</button>` : '');
+
+function drawBookChips() {
+  const box = $('#bookChips');
+  if (!box || !draft) return;
+  const sorted = bookList.slice().sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  box.innerHTML = sorted.map((b) => `<button type="button" class="chip ${draft.books.includes(b.id) ? 'on' : ''}" data-act="bookchip" data-v="${esc(b.id)}">${esc(b.name)}</button>`).join('')
+    + '<button type="button" class="chip add" data-act="newbookform">+ Neues Rezeptbuch</button>';
+}
+
+/* Diktat/Einfügen: Beim Verlassen des Feldes werden nur die neu eingefügten Zeilen geordnet. */
+function autoFormat(field, whole) {
+  if (!Fmt || !draft) return;
+  const ta = $('#f-' + field);
+  if (!ta) return;
+  const st = fmtState[field];
+  if (!whole && !st.bulk) return;
+  const before = ta.value;
+  const fn = field === 'ingredients' ? Fmt.formatIngredients : Fmt.formatSteps;
+  let after;
+  try { after = whole ? fn(before) : Fmt.formatChanged(st.base, before, fn); } catch (e) { console.error(e); return; }
+  st.bulk = false;
+  st.base = after;
+  st.lastLen = after.length;
+  if (after === before) { if (whole) toast('Hier gab es nichts zu ordnen.'); return; }
+  ta.value = after;
+  draft[field] = after;
+  draft.dirty = true;
+  grow(ta);
+  toast('Text automatisch geordnet', {
+    label: 'Rückgängig',
+    fn: () => {
+      const t = $('#f-' + field);
+      if (t) { t.value = before; grow(t); }
+      if (draft) draft[field] = before;
+      st.base = before; st.lastLen = before.length;
+    }
+  });
+}
+const flushFormats = () => { autoFormat('ingredients', false); autoFormat('steps', false); };
 
 function drawPhotos() {
   const strip = $('#photoStrip');
@@ -482,6 +741,7 @@ async function addPhotos(files) {
 async function saveDraft() {
   const d = draft;
   if (!d) return;
+  flushFormats();
   const title = d.title.trim();
   if (!title) {
     const el = $('#f-title');
@@ -500,7 +760,8 @@ async function saveDraft() {
     const rec = {
       id: d.id || uid(), title, category: d.category.trim(), servings: d.servings.trim(), time: d.time.trim(),
       ingredients: d.ingredients.trim(), steps: d.steps.trim(), notes: d.notes.trim(),
-      photos, thumb, favorite: d.favorite, createdAt: d.createdAt || now, updatedAt: now
+      photos, thumb, favorite: d.favorite, createdAt: d.createdAt || now, updatedAt: now,
+      books: d.books.filter((bid) => bookList.some((b) => b.id === bid))
     };
     await putOne(rec);
     clearDraft();
@@ -535,6 +796,7 @@ async function showSettings() {
   cache = await getAll();
   if (tok !== navId) return;
   currentView = 'more';
+  bookList = await getBooks();
   let usage = '';
   try {
     if (navigator.storage && navigator.storage.estimate) {
@@ -546,7 +808,7 @@ async function showSettings() {
   const last = +ls.get('lastBackup') || 0;
   const stale = cache.length > 0 && (!last || Date.now() - last > 30 * 86400000);
   app.innerHTML = `<div class="view">
-    <div class="hero"><h1>Mehr</h1><p>${cache.length} ${cache.length === 1 ? 'Rezept' : 'Rezepte'}${usage}</p></div>
+    <div class="hero"><h1>Mehr</h1><p>${cache.length} ${cache.length === 1 ? 'Rezept' : 'Rezepte'} · ${bookList.length} ${bookList.length === 1 ? 'Rezeptbuch' : 'Rezeptbücher'}${usage}</p></div>
 
     <div class="panel"><h2>Sicherung</h2>
       <p>Deine Rezepte liegen nur auf diesem iPhone. Mit einer Sicherung kannst du sie jederzeit wiederherstellen – zum Beispiel auf einem neuen Handy.</p>
@@ -561,7 +823,7 @@ async function showSettings() {
       <li>Tippe unten auf das Teilen-Symbol ${icon('share', 'inline')}.</li>
       <li>Wähle <b>„Zum Home-Bildschirm“</b> und tippe auf <b>Hinzufügen</b>.</li></ol>
     </div>
-    <p class="small">Meine Rezepte · Version 1.1</p>
+    <p class="small">Meine Rezepte · Version 1.2</p>
   </div>${tabbar('more')}`;
 }
 
@@ -587,12 +849,13 @@ async function prepareBackup(btn) {
   btn.innerHTML = '<span class="spinner" style="border-color:rgba(255,255,255,.4);border-top-color:#fff"></span> Wird vorbereitet …';
   try {
     const list = await getAll();
+    const bookRows = await getBooks();
     const out = [];
     for (const r of list) {
       const { thumb, ...rest } = r;
       out.push({ ...rest, photos: await Promise.all((r.photos || []).map(blobToDataURL)) });
     }
-    const json = JSON.stringify({ app: 'meine-rezepte', version: 1, exportedAt: new Date().toISOString(), recipes: out });
+    const json = JSON.stringify({ app: 'meine-rezepte', version: 2, exportedAt: new Date().toISOString(), recipes: out, books: bookRows });
     const day = new Date().toISOString().slice(0, 10);
     prepared = { file: new File([json], `Rezepte-Sicherung-${day}.json`, { type: 'application/json' }), count: out.length };
   } catch (e) {
@@ -630,6 +893,9 @@ async function importBackup(file) {
   toast('Sicherung wird geladen …');
   let n = 0;
   try {
+    for (const bk of (data && Array.isArray(data.books)) ? data.books : []) {
+      if (bk && str(bk.name).trim()) await putBook({ id: str(bk.id) || uid(), name: str(bk.name).trim(), createdAt: +bk.createdAt || Date.now() });
+    }
     for (const x of list) {
       if (!x || !str(x.title).trim()) continue;
       const photos = [];
@@ -638,7 +904,8 @@ async function importBackup(file) {
       await putOne({
         id: str(x.id) || uid(), title: str(x.title).trim(), category: str(x.category), servings: str(x.servings), time: str(x.time),
         ingredients: str(x.ingredients), steps: str(x.steps), notes: str(x.notes), photos, thumb, favorite: !!x.favorite,
-        createdAt: +x.createdAt || Date.now(), updatedAt: +x.updatedAt || Date.now()
+        createdAt: +x.createdAt || Date.now(), updatedAt: +x.updatedAt || Date.now(),
+        books: Array.isArray(x.books) ? x.books.map(str).filter(Boolean) : []
       });
       n++;
     }
@@ -684,6 +951,21 @@ const ACTIONS = {
     $('#f-category').value = draft.category;
     syncCatChips();
   },
+  newbook: async () => { const b = await createBook(); if (b) go('#/buch/' + enc(b.id)); },
+  renamebook: () => renameBook(),
+  pickrecipes: () => pickRecipes(),
+  delbook: () => deleteBook(),
+  bookchip: (el) => {
+    const id = el.dataset.v;
+    draft.books = draft.books.includes(id) ? draft.books.filter((x) => x !== id) : draft.books.concat(id);
+    draft.dirty = true;
+    drawBookChips();
+  },
+  newbookform: async () => {
+    const b = await createBook();
+    if (b && draft) { if (!draft.books.includes(b.id)) draft.books.push(b.id); draft.dirty = true; drawBookChips(); }
+  },
+  fmt: (el) => autoFormat(el.dataset.f, true),
   prepare: (el) => prepareBackup(el),
   sharefile: () => shareBackup(),
   download: () => downloadBackup(),
@@ -715,7 +997,23 @@ app.addEventListener('input', (e) => {
     if (t.tagName === 'TEXTAREA') grow(t);
     if (t.dataset.f === 'title') t.classList.remove('err');
     if (t.dataset.f === 'category') syncCatChips();
+    if (t.dataset.fmt && fmtState[t.dataset.fmt]) {
+      // Größere Textblöcke auf einmal (Diktat, Einfügen) merken wir uns.
+      const st = fmtState[t.dataset.fmt];
+      const delta = t.value.length - st.lastLen;
+      st.lastLen = t.value.length;
+      if (delta >= 5 || /^insert(FromPaste|FromDrop|ReplacementText)$/.test(e.inputType || '')) st.bulk = true;
+    }
   }
+});
+
+app.addEventListener('focusin', (e) => {
+  const f = e.target.dataset && e.target.dataset.fmt;
+  if (f && fmtState[f]) fmtState[f] = { base: e.target.value, bulk: false, lastLen: e.target.value.length };
+});
+app.addEventListener('focusout', (e) => {
+  const f = e.target.dataset && e.target.dataset.fmt;
+  if (f) autoFormat(f, false);
 });
 
 app.addEventListener('change', async (e) => {
@@ -752,6 +1050,7 @@ function showUpdateBar() {
   try { await db(); } catch (e) { showError(e); return; }
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   window.addEventListener('hashchange', route);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && currentView === 'form') flushFormats(); });
   route();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
     const hadController = !!navigator.serviceWorker.controller;
